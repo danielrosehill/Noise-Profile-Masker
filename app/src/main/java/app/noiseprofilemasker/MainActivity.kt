@@ -26,10 +26,14 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
-    private lateinit var spectrum: SpectrumView
-    private lateinit var chips: LinearLayout
+    private lateinit var bars: BarsView
+    private lateinit var presetChips: LinearLayout
+    private lateinit var profileChips: LinearLayout
+    private lateinit var profileRow: View
+    private lateinit var mixName: TextView
     private lateinit var info: TextView
     private lateinit var status: TextView
+    private lateinit var mixStatus: TextView
     private lateinit var progress: ProgressBar
     private lateinit var recordBtn: Button
     private lateinit var playBtn: Button
@@ -39,11 +43,16 @@ class MainActivity : Activity() {
     private lateinit var deleteBtn: Button
     private lateinit var exportNoiseBtn: Button
     private lateinit var durations: RadioGroup
+    private lateinit var recordings: LinearLayout
+    private lateinit var content: FrameLayout
+    private lateinit var nav: LinearLayout
+    private val pages = HashMap<String, View>()
+    private var tab = TAB_MIX
 
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor()
-    private var sel = "colour:pink"
-    private var gains = Colours.byId("pink")!!.gains.copyOf()
+    private var sel = DEFAULT
+    private var gains = Bands.fit(Presets.byId("brown")!!.gains)
     private var profile: Profile? = null
     private var synthGen = 0
     private var maskerGains: FloatArray? = null
@@ -63,9 +72,10 @@ class MainActivity : Activity() {
         Engine.maskerVol = prefs.getFloat("maskerVol", 0.5f)
         Engine.noiseVol = prefs.getFloat("noiseVol", 0.5f)
         window.statusBarColor = BG
-        window.navigationBarColor = BG
+        window.navigationBarColor = NAV
         setContentView(build())
-        select(prefs.getString("sel", "colour:pink")!!)
+        select(prefs.getString("sel", DEFAULT)!!)
+        show(TAB_MIX)
     }
 
     override fun onStart() {
@@ -80,46 +90,68 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    // ---- UI ----
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (tab != TAB_MIX) show(TAB_MIX) else super.onBackPressed()
+    }
+
+    // ---- UI: three pages behind a bottom tab bar that is always visible ----
 
     private fun build(): View {
-        val col = LinearLayout(this).apply {
+        pages[TAB_MIX] = page(buildMix())
+        pages[TAB_PROFILE] = page(buildProfile())
+        pages[TAB_ABOUT] = page(buildAbout())
+        content = FrameLayout(this)
+        for (v in pages.values) content.addView(v)
+        nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(NAV)
+            for (t in listOf(TAB_MIX, TAB_PROFILE, TAB_ABOUT)) addView(TextView(this@MainActivity).apply {
+                tag = t; text = t; textSize = 15f; gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, dp(14))
+                setOnClickListener { show(t) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(32))
+            setBackgroundColor(BG)
+            addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(nav, LinearLayout.LayoutParams(-1, -2))
         }
-        col.addView(label("Noise Profile Masker", 22f, bold = true))
-        col.addView(label("Profile a noise, get a masking mix shaped to it, fine-tune it, keep it.", 13f, dim = true))
+    }
 
-        col.addView(heading("1  Profile the noise"))
-        col.addView(label("Put the phone where the noise bothers you and keep quiet while it listens. " +
-            "Playback stops while recording.", 13f, dim = true))
-        durations = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            for (s in intArrayOf(10, 20, 30)) addView(RadioButton(this@MainActivity).apply {
-                id = s; text = "$s s"; setTextColor(FG)
-            })
-            check(prefs.getInt("seconds", 20))
-            setOnCheckedChangeListener { _, id -> prefs.edit().putInt("seconds", id).apply(); if (!recording) recordBtn.text = "Record ${seconds()} s" }
+    private fun page(col: LinearLayout) = ScrollView(this).apply {
+        col.setPadding(dp(16), dp(16), dp(16), dp(24))
+        addView(col)
+    }
+
+    private fun show(t: String) {
+        tab = t
+        for ((k, v) in pages) v.visibility = if (k == t) View.VISIBLE else View.GONE
+        for (i in 0 until nav.childCount) (nav.getChildAt(i) as TextView).apply {
+            val on = tag == t
+            setTextColor(if (on) AMBER else DIM)
+            typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
-        col.addView(durations)
-        recordBtn = button("Record ${seconds()} s") { if (recording) recording = false else startRecording() }
-        col.addView(recordBtn)
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
-        col.addView(progress)
-        status = label("", 13f, dim = true)
-        col.addView(status)
+        if (t == TAB_PROFILE) buildRecordings()
+    }
 
-        col.addView(heading("2  Shape the mix"))
-        chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
-        info = label("", 13f, dim = true).apply { setPadding(0, dp(8), 0, dp(8)) }
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun buildMix(): LinearLayout {
+        val col = column()
+        mixName = label("", 20f, bold = true)
+        col.addView(mixName)
+        info = label("", 13f, dim = true).apply { setPadding(0, dp(4), 0, dp(10)) }
         col.addView(info)
-        spectrum = SpectrumView(this).apply {
-            onEdit = { }
-            onCommit = { prefs.edit().putString("gains", gains.joinToString(",")).apply(); scheduleRegen(150) }
+        bars = BarsView(this).apply {
+            onCommit = { applyGains(Bands.fit(gains)) }
         }
-        col.addView(spectrum, LinearLayout.LayoutParams(-1, dp(260)))
-        col.addView(label("Drag the amber points (dB per Hz, 1/3-octave bands). Red bars: the profiled noise.", 12f, dim = true))
+        col.addView(bars, LinearLayout.LayoutParams(-1, dp(240)))
+        col.addView(label("Tap or drag across the bars to raise or lower each band. 0 is the loudest band; push one " +
+            "above it and the rest drop relative to it. Only the shape matters: loudness is the volume slider.",
+            12f, dim = true).apply { setPadding(0, dp(6), 0, 0) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("Reset") { reset() }, weight())
         saveBtn = button("Save") { save() }
@@ -129,7 +161,19 @@ class MainActivity : Activity() {
         row.addView(deleteBtn, weight())
         col.addView(row)
 
-        col.addView(heading("3  Listen"))
+        col.addView(heading("Start from"))
+        col.addView(label("Picking one replaces the bars above with its curve. They don't combine: pick the " +
+            "closest, then adjust.", 12f, dim = true))
+        presetChips = chipRow()
+        col.addView(scroller(presetChips))
+        profileRow = label("Your profiles", 13f).apply { setPadding(0, dp(10), 0, 0) }
+        col.addView(profileRow)
+        profileChips = chipRow()
+        col.addView(scroller(profileChips))
+
+        col.addView(heading("Listen"))
+        playBtn = button("Play") { togglePlay() }
+        col.addView(playBtn)
         val maskerBox = CheckBox(this).apply {
             text = "Masking noise"; setTextColor(FG); isChecked = true
             setOnCheckedChangeListener { _, c -> Engine.maskerOn = c }
@@ -145,24 +189,93 @@ class MainActivity : Activity() {
         col.addView(noiseBox)
         noiseVol = slider(Engine.noiseVol) { Engine.noiseVol = it; prefs.edit().putFloat("noiseVol", it).apply() }
         col.addView(noiseVol)
-        playBtn = button("Play") { togglePlay() }
-        col.addView(playBtn)
 
-        col.addView(heading("4  Export"))
+        col.addView(heading("Export"))
         col.addView(label("WAV files go to Music/${Exporter.FOLDER}. The masking track is a seamless ~22 s loop: " +
-            "set your player to repeat.", 13f, dim = true))
+            "set your player to repeat.", 12f, dim = true))
         col.addView(button("Save masking track (WAV)") { exportMasker() })
         exportNoiseBtn = button("Save noise recording (WAV)") { exportNoise() }
         col.addView(exportNoiseBtn)
-
-        col.addView(heading("Noise colours"))
-        col.addView(label("The colours are fixed slopes of the same thing this app lets you draw: how much power " +
-            "goes into each frequency. White is flat per Hz; pink falls 3 dB per octave; brown 6 dB; blue and " +
-            "violet rise. A colour is just one preset curve. A profile mix is a curve fitted to your noise, " +
-            "usually close to brown or pink with extra power where the noise is loudest.", 13f, dim = true))
-
-        return ScrollView(this).apply { setBackgroundColor(BG); addView(col) }
+        mixStatus = label("", 13f, dim = true)
+        col.addView(mixStatus)
+        return col
     }
+
+    private fun buildProfile(): LinearLayout {
+        val col = column()
+        col.addView(label("Profile a noise", 20f, bold = true))
+        col.addView(label("Put the phone where the noise bothers you and keep quiet while it listens. Playback " +
+            "stops while recording. The app measures the noise's spectrum, suggests a mix shaped to it and opens it " +
+            "in Mix.", 13f, dim = true).apply { setPadding(0, dp(4), 0, dp(8)) })
+        durations = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            for (s in intArrayOf(10, 20, 30)) addView(RadioButton(this@MainActivity).apply {
+                id = s; text = "$s s"; setTextColor(FG)
+            })
+            check(prefs.getInt("seconds", 20))
+            setOnCheckedChangeListener { _, id -> prefs.edit().putInt("seconds", id).apply(); if (!recording) recordBtn.text = "Record ${seconds()} s" }
+        }
+        col.addView(durations)
+        recordBtn = button("Record ${seconds()} s") { if (recording) recording = false else startRecording() }
+        col.addView(recordBtn)
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        col.addView(progress)
+        status = label("", 13f, dim = true)
+        col.addView(status)
+        col.addView(heading("Your recordings"))
+        recordings = column()
+        col.addView(recordings)
+        return col
+    }
+
+    private fun buildRecordings() {
+        recordings.removeAllViews()
+        val list = Profiles.all(this).filter { it.noise != null }
+        if (list.isEmpty()) recordings.addView(label("None yet.", 13f, dim = true))
+        for (p in list) recordings.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+            addView(label(p.name, 15f))
+            addView(label(DATE.format(Date(p.created)) + " · loudest at " +
+                Masking.loudest(p.noise!!).joinToString(", ") { Bands.label(it) + " Hz" }, 12f, dim = true))
+            setOnClickListener { select("profile:${p.id}"); show(TAB_MIX) }
+        })
+    }
+
+    private fun buildAbout(): LinearLayout {
+        val col = column()
+        col.addView(label("About", 20f, bold = true))
+        col.addView(heading("What the bars are"))
+        col.addView(para("A masking noise is random noise with a chosen amount of power at each frequency. The bars " +
+            "are that amount, one per third of an octave from 20 Hz to 16 kHz. The mix is one curve: whatever the " +
+            "bars show is exactly what plays."))
+        col.addView(heading("Noise colours are just shapes"))
+        col.addView(para("White, pink and brown noise are not different kinds of sound, only different fixed " +
+            "slopes of that curve: white is flat, pink falls 3 dB per octave, brown 6 dB. In this app they are " +
+            "starting points, like the measured presets. Picking one replaces the bars; nothing stacks. To get " +
+            "\"brown, but with more around 100 Hz\", pick Brown and raise the bars around 100 Hz."))
+        col.addView(heading("Measured presets"))
+        col.addView(para("Construction, Bar bass and Construction + bar were measured by the app's author through " +
+            "a shut window (November 2026). Windows block high frequencies well and low ones badly, so what leaks " +
+            "in is low: construction at 31-63 Hz, bar music at 50-160 Hz. Each preset puts the most masking " +
+            "power there. Your own recordings are a better fit for your room."))
+        col.addView(heading("Profiling"))
+        col.addView(para("The phone records 10-30 s, measures the spectrum on the same bands, and suggests a mix: " +
+            "more power at and just below the loudest noise bands (masking spreads upward in frequency), over a " +
+            "quiet broadband bed so it sounds like noise rather than a hum. Phone microphones are uncalibrated and " +
+            "most hear little below 50-100 Hz, so the measured shape is a guide, not a measurement. Test it: in " +
+            "Mix, play the masking noise together with the recorded noise and adjust until the noise disappears."))
+        col.addView(heading("Privacy"))
+        col.addView(para("No network access, no accounts. Recordings and mixes stay on the phone."))
+        col.addView(para("Source and details: github.com/danielrosehill/Noise-Profile-Masker"))
+        return col
+    }
+
+    private fun para(t: String) = label(t, 14f, dim = true).apply { setLineSpacing(0f, 1.15f) }
+
+    private fun chipRow() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+
+    private fun scroller(v: View) = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(v) }
 
     private fun weight() = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) }
 
@@ -199,28 +312,33 @@ class MainActivity : Activity() {
     }
 
     private fun buildChips() {
-        chips.removeAllViews()
-        for (c in Colours.ALL) chips.addView(chip(c.name, sel == "colour:${c.id}") { select("colour:${c.id}") })
-        for (p in Profiles.all(this)) chips.addView(chip(p.name, sel == "profile:${p.id}") { select("profile:${p.id}") })
+        presetChips.removeAllViews()
+        for (c in Presets.ALL) presetChips.addView(chip(c.name, sel == "preset:${c.id}") { select("preset:${c.id}") })
+        profileChips.removeAllViews()
+        val mine = Profiles.all(this)
+        for (p in mine) profileChips.addView(chip(p.name, sel == "profile:${p.id}") { select("profile:${p.id}") })
+        profileRow.visibility = if (mine.isEmpty()) View.GONE else View.VISIBLE
     }
 
     // ---- selection and editing ----
 
     private fun select(key: String) {
         val p = if (key.startsWith("profile:")) Profiles.load(this, key.removePrefix("profile:")) else null
-        if (key.startsWith("profile:") && p == null) return select("colour:pink")
-        val c = if (p == null) Colours.byId(key.removePrefix("colour:")) ?: return select("colour:pink") else null
+        if (key.startsWith("profile:") && p == null) return select(DEFAULT)
+        val c = if (p == null) Presets.byId(key.substringAfter(':')) ?: return select(DEFAULT) else null
+        val k = p?.let { "profile:${it.id}" } ?: "preset:${c!!.id}"
         // On launch, restore unsaved edits to the last selection; otherwise load the selection's own mix.
         val saved = prefs.getString("gains", null)?.split(",")?.mapNotNull { it.toFloatOrNull() }?.toFloatArray()
-        val restore = firstSelect && key == prefs.getString("sel", null) && saved != null && saved.size == Bands.N
+        val restore = firstSelect && k == prefs.getString("sel", null) && saved != null && saved.size == Bands.N
         firstSelect = false
-        sel = key; profile = p
-        gains = if (restore) saved!! else (p?.gains ?: c!!.gains).copyOf()
-        prefs.edit().putString("sel", key).putString("gains", gains.joinToString(",")).apply()
+        sel = k; profile = p
+        gains = Bands.fit(if (restore) saved!! else (p?.gains ?: c!!.gains))
+        prefs.edit().putString("sel", k).putString("gains", gains.joinToString(",")).apply()
+        mixName.text = p?.name ?: c!!.name
         info.text = p?.let { describe(it) } ?: c!!.blurb
-        spectrum.gains = gains
-        spectrum.noise = p?.noise?.let { n -> val m = n.max(); FloatArray(n.size) { n[it] - m } }
-        spectrum.invalidate()
+        bars.gains = gains
+        bars.noise = p?.noise
+        bars.invalidate()
         Engine.noise = null
         if (p != null) work.execute {
             val f = Profiles.sample(this, p.id)
@@ -241,7 +359,7 @@ class MainActivity : Activity() {
             p.rmsDbfs?.let { sb.append(String.format(Locale.US, ", level %.0f dBFS (uncalibrated)", it)) }
             sb.append(". Most energy at ")
                 .append(Masking.loudest(p.noise).joinToString(", ") { Bands.label(it) + " Hz" })
-                .append(". Reset returns to the suggested mix.")
+                .append(" (red line). Reset returns to the suggested mix.")
         } else sb.append("Saved mix, ").append(DATE.format(Date(p.created))).append('.')
         return sb.toString()
     }
@@ -258,14 +376,14 @@ class MainActivity : Activity() {
     }
 
     private fun applyGains(g: FloatArray) {
-        g.copyInto(gains)
+        Bands.fit(g).copyInto(gains)
         prefs.edit().putString("gains", gains.joinToString(",")).apply()
-        spectrum.invalidate(); scheduleRegen(0)
+        bars.invalidate(); scheduleRegen(0)
     }
 
     private fun reset() {
         val p = profile
-        applyGains(p?.suggested ?: p?.gains ?: Colours.byId(sel.removePrefix("colour:"))!!.gains)
+        applyGains(p?.suggested ?: p?.gains ?: Presets.byId(sel.substringAfter(':'))!!.gains)
     }
 
     private fun save() {
@@ -291,7 +409,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Delete ${p.name}?")
             .setMessage("Removes the mix and its noise recording. Exported WAVs are not touched.")
-            .setPositiveButton("Delete") { _, _ -> Profiles.delete(this, p.id); select("colour:pink") }
+            .setPositiveButton("Delete") { _, _ -> Profiles.delete(this, p.id); select(DEFAULT) }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -366,7 +484,10 @@ class MainActivity : Activity() {
                     work.execute {
                         Profiles.save(this, p)
                         Wav.write(Profiles.sample(this, p.id), r.pcm, Synth.SR, 1)
-                        main.post { status.text = "Saved ${p.name}. Suggested mix loaded below."; select("profile:${p.id}") }
+                        main.post {
+                            status.text = "Saved ${p.name}."
+                            select("profile:${p.id}"); show(TAB_MIX)
+                        }
                     }
                 }
             }
@@ -382,7 +503,7 @@ class MainActivity : Activity() {
 
     // ---- playback ----
 
-    private fun currentName() = profile?.name ?: Colours.byId(sel.removePrefix("colour:"))?.name ?: "noise"
+    private fun currentName() = profile?.name ?: Presets.byId(sel.substringAfter(':'))?.name ?: "noise"
 
     private fun togglePlay() {
         if (Engine.playing) {
@@ -407,13 +528,13 @@ class MainActivity : Activity() {
     private fun exportMasker() {
         val g = gains.copyOf()
         val name = "${fileBase()}-masking.wav"
-        status.text = "Rendering masking track…"
+        mixStatus.text = "Rendering masking track…"
         work.execute {
             val r = runCatching {
                 val buf = Engine.masker.takeIf { maskerGains?.contentEquals(g) == true } ?: Synth.make(g)
                 Exporter.save(this, name) { Wav.write(it, buf, Synth.SR, 2) }
             }
-            main.post { status.text = r.fold({ "Saved Music/${Exporter.FOLDER}/$name" }, { "Export failed: ${it.message}" }) }
+            main.post { mixStatus.text = r.fold({ "Saved Music/${Exporter.FOLDER}/$name" }, { "Export failed: ${it.message}" }) }
         }
     }
 
@@ -423,7 +544,7 @@ class MainActivity : Activity() {
         val name = "${fileBase()}-noise.wav"
         work.execute {
             val r = runCatching { Exporter.save(this, name) { os -> f.inputStream().use { it.copyTo(os) } } }
-            main.post { status.text = r.fold({ "Saved Music/${Exporter.FOLDER}/$name" }, { "Export failed: ${it.message}" }) }
+            main.post { mixStatus.text = r.fold({ "Saved Music/${Exporter.FOLDER}/$name" }, { "Export failed: ${it.message}" }) }
         }
     }
 
@@ -436,6 +557,11 @@ class MainActivity : Activity() {
         val FG = Color.parseColor("#E8E8EA")
         val DIM = Color.parseColor("#9AA0A8")
         val AMBER = Color.parseColor("#E0A040")
+        val NAV = Color.parseColor("#1C1F24")
+        const val TAB_MIX = "Mix"
+        const val TAB_PROFILE = "Profile"
+        const val TAB_ABOUT = "About"
+        const val DEFAULT = "preset:brown"
         val DATE = SimpleDateFormat("d MMM yyyy HH:mm", Locale.US)
     }
 }

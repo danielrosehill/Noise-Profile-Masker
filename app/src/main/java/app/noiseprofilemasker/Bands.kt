@@ -3,8 +3,6 @@ package app.noiseprofilemasker
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.sqrt
-import kotlin.math.log10
 
 /**
  * The mix is 30 gains, one per 1/3-octave band from 20 Hz to 16 kHz, in dB of spectral density
@@ -31,6 +29,15 @@ object Bands {
         }
     }
 
+    /** Headroom above the loudest band in the editor, so any band can be pushed up. */
+    const val HEAD = 12f
+
+    /** Editor frame: loudest band at -HEAD (shown as "0"), the rest clamped at MIN_DB. Only the shape is heard. */
+    fun fit(g: FloatArray): FloatArray {
+        val m = g.max()
+        return FloatArray(g.size) { max(MIN_DB, Math.round(g[it] - m - HEAD).toFloat()) }
+    }
+
     /** Shift so the loudest band is 0 dB and clamp the rest at MIN_DB. */
     fun normalise(g: FloatArray): FloatArray {
         val m = g.max()
@@ -38,32 +45,46 @@ object Bands {
     }
 }
 
+/** A ready-made starting curve. Picking one replaces the mix; presets never stack. */
 class Preset(val id: String, val name: String, val blurb: String, val gains: FloatArray)
 
 object Colours {
     fun slope(dbPerOctave: Double) =
         Bands.normalise(FloatArray(Bands.N) { (dbPerOctave * log2(Bands.CENTRES[it] / 1000.0)).toFloat() })
+}
 
-    /** IEC 61672 A-weighting in dB. */
-    private fun aWeight(f: Double): Double {
-        val f2 = f * f
-        val ra = 12194.0.pow(2) * f2 * f2 /
-            ((f2 + 20.6.pow(2)) * sqrt((f2 + 107.7.pow(2)) * (f2 + 737.9.pow(2))) * (f2 + 12194.0.pow(2)))
-        return 20 * log10(ra) + 2.0
-    }
+/**
+ * Built-in starting curves. The first three were measured by the author (window shut, 28-29 Nov 2026, AT2020 +
+ * Behringer UM2, uncalibrated: frequencies reliable, absolute levels not) and ported from the older app
+ * (private repo Noise-Masking-Profiles, Profiles.kt). That app stored 15 bands 20-500 Hz plus one "> 500 Hz"
+ * value at 630 Hz falling 6 dB/octave above; [measured] expands that to the 30 bands here. Same units
+ * (dB of spectral density), so values carry over unchanged.
+ */
+object Presets {
+    private fun measured(v: IntArray) = Bands.normalise(FloatArray(Bands.N) {
+        val f = Bands.CENTRES[it]
+        if (it < 15) v[it].toFloat() else (v[15] - 6 * log2(f / 630.0)).toFloat()
+    })
 
     val ALL = listOf(
-        Preset("white", "White", "Flat: equal power per Hz. Sounds hissy, because most of the hertz are up high " +
-            "(16-20 kHz is as wide as 0-4 kHz).", slope(0.0)),
-        Preset("pink", "Pink", "-3 dB per octave: equal power in every octave. Sounds balanced, like steady rain. " +
-            "The usual all-round masker.", slope(-3.0)),
-        Preset("brown", "Brown", "-6 dB per octave (Brownian, also called red). Deep rumble, like a waterfall heard " +
-            "from inside. The usual choice against traffic, bass and other low noise.", slope(-6.0)),
-        Preset("grey", "Grey", "Shaped roughly against the ear's sensitivity (inverse A-weighting, softened) so " +
-            "all frequencies sound about equally loud. An approximation; there is no single standard.",
-            Bands.normalise(FloatArray(Bands.N) { (-0.6 * aWeight(Bands.CENTRES[it])).toFloat() })),
-        Preset("blue", "Blue", "+3 dB per octave. Bright and hissy.", slope(3.0)),
-        Preset("violet", "Violet", "+6 dB per octave. Very bright; mostly used for tinnitus experiments.", slope(6.0)),
+        Preset("construction", "Construction",
+            "Measured construction noise (rock breaking) through a shut window: it leaks at 31-63 Hz, strongest at " +
+                "50 Hz. Deep rumble focused there, falling away above 100 Hz.",
+            measured(intArrayOf(-12, -6, 0, 0, 0, -2, -8, -12, -16, -18, -18, -24, -28, -32, -36, -42))),
+        Preset("bar", "Bar bass",
+            "Measured late-night bar music through a shut window: kick drum at 100 Hz, peaks 80-125 Hz, " +
+                "leaking at 50-160 Hz. Masking focused there.",
+            measured(intArrayOf(-30, -26, -20, -16, -8, -3, 0, 0, 0, -4, -12, -18, -24, -28, -32, -40))),
+        Preset("both", "Construction + bar",
+            "Covers both measured leak bands, 31-160 Hz, for when either noise may be on.",
+            measured(intArrayOf(-12, -6, 0, 0, 0, 0, 0, 0, -1, -4, -10, -16, -22, -27, -32, -40))),
+        Preset("brown", "Brown",
+            "Falls 6 dB per octave. Deep rumble; the usual choice against traffic, bass and other low noise.",
+            Colours.slope(-6.0)),
+        Preset("pink", "Pink",
+            "Falls 3 dB per octave: equal power in every octave. Balanced, like steady rain.", Colours.slope(-3.0)),
+        Preset("white", "White",
+            "Flat per Hz. Hissy, because most of the hertz are up high.", Colours.slope(0.0)),
     )
 
     fun byId(id: String) = ALL.firstOrNull { it.id == id }
