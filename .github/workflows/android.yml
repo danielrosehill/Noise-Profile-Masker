@@ -1,0 +1,39 @@
+name: Android APK
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - name: Build release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.run_number) }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          fi
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "Noise-Profile-Masker-$VERSION_NAME.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: "Noise-Profile-Masker-*.apk" }
+      - name: GitHub release (tags only)
+        if: github.ref_type == 'tag'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "${{ github.ref_name }}" Noise-Profile-Masker-*.apk --title "${{ github.ref_name }}" \
+            --notes "Signed APK built by CI. Install by opening the .apk on the phone (allow installs from your browser or file manager)."
